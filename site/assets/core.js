@@ -193,7 +193,10 @@ function lineText(runs){
     if(LTRTOK.test(t[i].str)&&!AR.test(t[i].str)){
       let j=i, last=i;
       while(j<t.length && !AR.test(t[j].str) && (LTRTOK.test(t[j].str)||t[j].str.trim()==='')){ if(LTRTOK.test(t[j].str)) last=j; j++ }
-      groups.push(t.slice(i,last+1).map(r=>r.str).join('')); i=last+1;
+      let g=t.slice(i,last+1).map(r=>r.str).join('');
+      // in an RTL line a bracket drawn at the left edge of a number belongs after it (logical order), and vice versa
+      const lead=g.match(/^[)\]]+/), trail=g.match(/[(\[]+$/); if(lead||trail){ g=(trail?trail[0]:'')+g.slice(lead?lead[0].length:0,trail?g.length-trail[0].length:g.length)+(lead?lead[0]:'') }
+      groups.push(g); i=last+1;
     } else { groups.push(t[i].str); i++ }
   }
   return norm(groups.reverse().join(''));
@@ -420,8 +423,8 @@ function buildModel(T,S){
     else if(t.notPrepared){ notes.push(t.lessons.filter(b=>b.notPrepared).map(b=>`${b.grade} ش${b.section}`).join('، ')+' لم تُعدّ') }
     if(t.async&&t.async===t.lessons.length) notes.push('غير متزامن');
     else if(t.async) notes.push(`${t.async} غير متزامن`);
-    const subject=guessSubject(okTitles.concat(npTitles).join(' / '));
-    return {no:t.no,name:t.name,cls,periods,title:title+(notes.length?` (${notes.join('، ')})`:''),subject,lessons:t.lessons,prepared:t.prepared,notPrepared:t.notPrepared,async:t.async,present:t.prepared>0};
+    const subject=t.subject||guessSubject(okTitles.concat(npTitles).join(' / '));
+    return {teamsAttendance:t.teamsAttendance||'',no:t.no,name:t.name,cls,periods,title:title+(notes.length?` (${notes.join('، ')})`:''),subject,lessons:t.lessons,prepared:t.prepared,notPrepared:t.notPrepared,async:t.async,present:t.prepared>0};
   });
   const st=S.students;
   const sp=st.filter(s=>s.status==='حاضر').length, sa=st.length-sp;
@@ -556,6 +559,7 @@ async function docxContent(JSZip,bytes){
 function docxKind(c){
   const flat=c.tables.flat(2).join(' ')+' '+c.paras.join(' ');
   if(/نسبة الحضور|متابعة سير العملية|اسم المعلم/.test(flat)) return 'form';
+  if(/تفاصيل الدروس|روابط Teams/.test(flat)&&/عنوان الدرس/.test(flat)) return 'lessons';
   if(/تحضير دروس|عنوان الدرس/.test(flat)) return 'teachers';
   if(/الحصص الغائبة|غياب الحصص/.test(flat)) return 'students';
   return null;
@@ -689,5 +693,125 @@ async function makeListDocx(JSZip,formBytes,{title,headers,rows,widths,groups,da
   return await zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 
-return {makeExtractor,parseTeachers,parseStudents,buildModel,fillDocx,guessSubject,pct,docxContent,docxKind,parseStudentsDocx,parseTeachersDocx,finishTeachers,formInfo,makeListDocx,parseDates};
+/* ---------- Naqar «مسارات» reports (2026-12): lesson-prep grid, lesson list with Teams links ---------- */
+const SEC_RE=/(أول|ثاني|ثالث)\s*ش\s*(\d+)/;
+const SEC_RE_G=/(أول|ثاني|ثالث)\s*ش\s*(\d+)/g;
+const nName=s=>normAr(s).replace(/(^|\s)(بن|ابن)(?=\s)/g,' ').replace(/ة/g,'ه').replace(/\s+/g,'');
+// read a PDF table: header labels -> column centres; rows anchored on a column (serial number or day name)
+function pdfGrid(pages,{need,anchor,anchorRe}){
+  const out=[]; let dateText='', head=null;
+  pages.forEach((pg,pi)=>{
+    const lines=toLines(pg.runs);
+    if(pi===0){ const d=lines.find(l=>/\d{4}\s*هـ?\s*—/.test(l.text)&&/(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)/.test(l.text))||lines.find(l=>/\d{4}\s*هـ?/.test(l.text)&&/(جماد|رجب|شعبان|رمضان|شوال|محرم|صفر|ربيع|القعدة|الحجة)/.test(l.text)); if(d) dateText=d.text }
+    const hl=lines.find(l=>need.every(w=>l.runs.some(r=>norm(r.str)===w)));
+    if(hl){
+      // column edges: table verticals + edges of the header cells
+      let ed=pg.segs.filter(s=>!s.box&&s.x2-s.x1<2.5&&s.y2-s.y1>6).map(s=>(s.x1+s.x2)/2)
+        .concat(pg.segs.filter(s=>s.box&&s.y1<=hl.y+2&&s.y2>=hl.y-2&&s.x2-s.x1<pg.width*0.6).flatMap(s=>[s.x1,s.x2]));
+      ed.sort((a,b)=>a-b); const E=[]; for(const x of ed){ if(!E.length||x-E[E.length-1]>3) E.push(x) }
+      const cols=[];
+      if(E.length>=3){ for(let k=0;k+1<E.length;k++){ const rs=hl.runs.filter(r=>cx(r)>E[k]&&cx(r)<E[k+1]); const name=lineText(rs); if(name) cols.push({name,a:E[k],b:E[k+1]}) } }
+      else { const L=toLines(hl.runs.filter(r=>r.str.trim()),2)[0]; // no lines: one column per header word
+        const ws=hl.runs.filter(r=>r.str.trim()).sort((a,b)=>a.x-b.x); for(const r of ws) cols.push({name:norm(r.str),c:cx(r)}) }
+      head={cols,y:hl.y} }
+    if(!head) return;
+    const hy=hl?hl.y:-1;
+    const C=head.cols, byEdge=C[0]&&C[0].a!=null;
+    const colOf=x=>{ if(byEdge){ const c=C.find(c=>x>c.a&&x<c.b); return c?c.name:null } let best=null,d=1e9; for(const c of C){ const dd=Math.abs(c.c-x); if(dd<d){d=dd;best=c.name} } return best };
+    const body=pg.runs.filter(r=>r.y>hy+4&&r.str!=='');
+    const an=toLines(body.filter(r=>colOf(cx(r))===anchor&&r.str.trim()),2).filter(l=>anchorRe.test(l.text));
+    if(!an.length) return;
+    const lastY=an[an.length-1].y, gap=an.length>1?(lastY-an[0].y)/(an.length-1):30;
+    const rows=an.map(l=>({y:l.y,cells:{}}));
+    for(const r of body){ if(r.y>lastY+gap*0.75) continue; let best=null,d=1e9; for(const R of rows){ const dd=Math.abs(R.y-r.y); if(dd<d){d=dd;best=R} } if(!best||d>Math.max(gap*0.75,12)) continue;
+      const k=colOf(cx(r)); if(k) (best.cells[k]=best.cells[k]||[]).push(r) }
+    for(const R of rows){ const o={}; for(const k in R.cells) o[k]=toLines(R.cells[k],2).map(l=>l.text).join(' '); out.push(o) }
+  });
+  return {rows:out,dateText};
+}
+// one teacher-prep grid cell -> lessons (a cell may hold several sections)
+function gridCell(txt){
+  const out=[]; const t=norm(txt||''); if(!t||t==='·') return out;
+  const idx=[]; let m; SEC_RE_G.lastIndex=0; while((m=SEC_RE_G.exec(t))) idx.push({g:m[1],s:+m[2],i:m.index,end:SEC_RE_G.lastIndex});
+  idx.forEach((h,k)=>{ const sym=t.slice(h.end,k+1<idx.length?idx[k+1].i:t.length)+' '+t.slice(k?idx[k-1].end:0,h.i).slice(-3);
+    const abs=/—/.test(sym), not=/✗|×/.test(sym), notYet=/○/.test(sym), asyncM=/✓\s*م|م\s*✓/.test(sym), asyncG=/✓\s*غ|غ\s*✓/.test(sym), teams=/▶/.test(sym);
+    out.push({grade:h.g,section:h.s,ok:!(not||notYet||abs),state:abs?'absent':not?'not':notYet?'notYet':asyncM?'asyncStd':asyncG?'async':teams?'teams':'sync',async:asyncM||asyncG,teams}) });
+  return out;
+}
+const STATE_TXT={absent:'غياب / بديل',not:'لم يتم إعداد الدرس',notYet:'لم يتم إعداد الدرس بعد',asyncStd:'غير متزامن (معياري)',async:'غير متزامن',teams:'حصة Teams',sync:'متزامن'};
+function parsePrepGrid(pages){
+  const PH=['ح1','ح2','ح3','ح4','ح5','ح6','ح7','ح8'];
+  const {rows,dateText}=pdfGrid(pages,{need:['المعلم','م'],anchor:'م',anchorRe:/^\d{1,3}$/});
+  const teachers=[];
+  for(const r of rows){ const name=norm(r['المعلم']||''); if(!name) continue;
+    const t={no:+r['م'],name,lessons:[],teamsAttendance:norm(r['الحضور']||'')};
+    PH.forEach((ph,i)=>{ for(const L of gridCell(r[ph])){ const d=[STATE_TXT[L.state]]; if(!L.ok&&L.state!=='absent') d.push('لم يتم إعداد'); if(L.async) d.push('غير متزامن');
+      t.lessons.push({grade:L.grade,section:L.section,period:i+1,ok:L.ok,state:L.state,teams:L.teams,details:d}) } });
+    teachers.push(t) }
+  // summary line: إجمالي / مُعدّة / غير مُعدّة / لم تُعدّ بعد
+  let totals=null; const first=toLines(pages[0].runs).map(l=>l.text).join(' ');
+  const num=re=>{ const m=first.match(re); return m?+m[1]:null };
+  const all=num(/إجمالي الحصص\s*(\d+)/), ok=num(/مُ?عدّ?ة\s*(\d+)/), not=num(/غير مُ?عدّ?ة\s*(\d+)/), yet=num(/لم تُ?عدّ? بعد\s*(\d+)/);
+  if(all!=null&&ok!=null) totals={all,prepared:ok,notPrepared:all-ok,notYet:yet||0,notPrep:not||0};
+  return {teachers,totals,dateText,format:'grid'};
+}
+// lesson list (Teams links): rows of {period, teacher, class, subject, title, link}
+function lessonRowsFromTable(rows){
+  let map=null; const out=[]; let dateText='';
+  for(const row of rows){ const txt=row.map(x=>norm(String(x??'')));
+    if(!map){ if(!dateText){ const d=txt.find(x=>/\d{4}\s*هـ?/.test(x)&&/(جماد|رجب|شعبان|رمضان|شوال|محرم|صفر|ربيع|القعدة|الحجة)/.test(x)); if(d) dateText=d }
+      if(txt.includes('المعلم')&&txt.some(x=>/عنوان الدرس/.test(x))&&txt.includes('الحصة')){ map={}; txt.forEach((h,i)=>{ if(h==='الحصة')map.per=i; else if(h==='المعلم')map.name=i; else if(h==='الفصل')map.cls=i; else if(h==='المادة')map.subj=i; else if(/عنوان الدرس/.test(h))map.title=i; else if(/رابط/.test(h))map.link=i; else if(h==='اليوم')map.day=i; else if(h==='الوقت')map.time=i }) }
+      continue }
+    const name=txt[map.name]; if(!name||!/\d/.test(txt[map.per]||'')) continue;
+    out.push({period:+String(txt[map.per]).replace(/\D/g,''),name,cls:txt[map.cls]||'',subject:txt[map.subj]||'',title:txt[map.title]||'',link:map.link!=null?txt[map.link]:''});
+  }
+  return {rows:out,dateText};
+}
+function lessonRowsFromPdf(pages){
+  const {rows,dateText}=pdfGrid(pages,{need:['اليوم','الحصة','المعلم'],anchor:'اليوم',anchorRe:/^(الأحد|الاثنين|الإثنين|الثلاثاء|الأربعاء|الخميس)$/});
+  return {dateText,rows:rows.map(r=>({period:+String(r['الحصة']||'').replace(/\D/g,''),name:norm(r['المعلم']||''),cls:norm(r['الفصل']||''),subject:norm(r['المادة']||''),
+    title:norm(r['عنوان الدرس']||''),link:Object.keys(r).filter(k=>/رابط/.test(k)).map(k=>r[k]).join(' ')})).filter(r=>r.name&&r.period)};
+}
+// lesson list alone -> teachers (every listed lesson has a title, so it counts as prepared)
+function lessonsToTeachers(L){
+  const by=new Map();
+  for(const r of L.rows){ const k=nName(r.name); if(!by.has(k)) by.set(k,{no:0,name:r.name,lessons:[],subjects:[]}); const t=by.get(k);
+    const m=r.cls.match(SEC_RE); const title=fixTitle(r.title||'');
+    t.lessons.push({grade:m?m[1]:'',section:m?+m[2]:0,period:r.period,ok:!!title,details:title?['عنوان الدرس : '+title]:['لم يتم إعداد'],subject:r.subject});
+    if(r.subject&&!t.subjects.includes(r.subject)) t.subjects.push(r.subject) }
+  const teachers=[...by.values()].sort((a,b)=>a.name.localeCompare(b.name,'ar')); teachers.forEach((t,i)=>{ t.no=i+1; t.subject=cleanSubj(t.subjects) });
+  return {teachers,totals:null,dateText:L.dateText,format:'lessons'};
+}
+const cleanSubj=a=>[...new Set(a.map(s=>norm(s).replace(/\s+\d+$/,'')))].join(' / ');
+// grid + lesson list: grid decides prepared / async, the list adds lesson titles and subjects
+function mergeLessons(G,L){
+  const idx=new Map(); for(const r of L.rows){ const m=r.cls.match(SEC_RE); idx.set(nName(r.name)+'|'+r.period+'|'+(m?m[1]+m[2]:''),r); idx.set(nName(r.name)+'|'+r.period,idx.get(nName(r.name)+'|'+r.period)||r) }
+  let hit=0;
+  for(const t of G.teachers){ const subs=[];
+    for(const b of t.lessons){ const r=idx.get(nName(t.name)+'|'+b.period+'|'+b.grade+b.section)||idx.get(nName(t.name)+'|'+b.period);
+      if(r){ hit++; if(r.title) b.details.push('عنوان الدرس : '+fixTitle(r.title)); if(r.subject){ b.subject=r.subject; subs.push(r.subject) } } }
+    if(subs.length) t.subject=cleanSubj(subs) }
+  if(!G.dateText) G.dateText=L.dateText; G.merged=hit; return G;
+}
+function looksPrepGrid(pages){ const t=toLines(pages[0].runs).map(l=>l.text).join(' '); return /تحضير الدروس/.test(t)&&/ح\s*1|ح1/.test(t.replace(/\s+/g,' ')) }
+function looksLessonList(pages){ const t=toLines(pages[0].runs).map(l=>l.text).join(' '); return /تفاصيل الدروس/.test(t) }
+
+// «دخول الطلاب — اليوم» (platform log-ins): rows in the shape the no-login section reads
+function loginRows(pages){
+  const first=toLines(pages[0].runs).map(l=>l.text).join(' ');
+  if(!/دخول الطلاب/.test(first)) return null;
+  const {rows,dateText}=pdfGrid(pages,{need:['م','الطالب','الحالة'],anchor:'م',anchorRe:/^\d{1,4}$/});
+  if(!rows.length) return null;
+  const hm=(dateText.match(/(\d{1,2}\s*(?:محرم|صفر|ربيع الأول|ربيع الآخر|جمادى الأولى|جمادى الآخرة|رجب|شعبان|رمضان|شوال|ذو القعدة|ذو الحجة)\s*\d{4})/)||[])[1]||'';
+  const out=[["م","رقم الهوية","الاسم","اسم المستخدم","الجوال","الفصل","آخر دخول"]];
+  for(const r of rows){ const name=norm(r['الطالب']||''); if(!name) continue;
+    const st=norm(r['الحالة']||''), cls=norm(r['الفصل']||''), m=cls.match(SEC_RE);
+    const phone=String(r['جوال ولي الأمر']||'').replace(/\D/g,'');
+    const last=/لم\s*يدخل|لم\s*يسجل/.test(st)?'لم يتم الدخول':(hm||'دخل');
+    out.push([String(r['م']||'').replace(/\D/g,''),'',name,'',phone,m?m[1]+' ش '+m[2]:cls,last]) }
+  const tot=first.match(/الطلاب\s*(\d+)/); if(tot) out.__total=+tot[1];
+  out.__allSections=true; return out;
+}
+
+return {loginRows,parsePrepGrid,lessonRowsFromTable,lessonRowsFromPdf,lessonsToTeachers,mergeLessons,looksPrepGrid,looksLessonList,makeExtractor,parseTeachers,parseStudents,buildModel,fillDocx,guessSubject,pct,docxContent,docxKind,parseStudentsDocx,parseTeachersDocx,finishTeachers,formInfo,makeListDocx,parseDates};
 })();

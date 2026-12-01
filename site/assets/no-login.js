@@ -191,6 +191,7 @@ function applyLogin(all){
 }
 /* platform-list rows from a PDF read by Core.makeExtractor (glyph runs with x, x2, y; Arabic in visual order) */
 function nlRowsFromPdfPages(pages){
+  try{ if(typeof Core!=="undefined"&&Core.loginRows){ var lr=Core.loginRows(pages); if(lr&&lr.length>1) return lr; } }catch(e){ console.error(e); }
   var AR=/[؀-ۿﭐ-﷿ﹰ-﻿]/;
   function logical(gl){ // visual glyph run (left->right) -> logical text, RTL paragraph
     var segs=[]; gl.forEach(function(g){ var t=AR.test(g.str)?"a":(/^\s+$/.test(g.str)?"s":"l"); var L=segs[segs.length-1]; if(L&&L.t===t) L.g.push(g); else segs.push({t:t,g:[g]}); });
@@ -261,12 +262,14 @@ function loadRows(rows,name){
   var all=extract(rows);
   if(!all.length) throw new Error("لم أجد أسماء طلاب في «"+name+"». تأكد أن فيه عمودًا عنوانه «اسم الطالب» أو «الاسم».");
   var info=applyLogin(all);
+  // a report that lists only the students who did not log in states the school total in its header
+  if(rows.__total&&rows.__total>all.length){ info.total=rows.__total; info.full=true; }
   info.byGrade={}; all.forEach(function(x){ var k=x.g||""; (info.byGrade[k]=info.byGrade[k]||{total:0,missing:0}).total++; });
   info.list.forEach(function(x){ var k=x.g||""; (info.byGrade[k]=info.byGrade[k]||{total:0,missing:0}).missing++; });
   info.bySec={}; all.forEach(function(x){ if(!x.g||!x.s||x.s==="—") return; var k=x.g+"|"+x.s; info.bySec[k]=(info.bySec[k]||0)+1; });
   setData(info.list,name,info);
   hRecord(info);
-  var out={name:name,total:all.length,missing:info.list.length,full:info.full,refTxt:info.refTxt||""};
+  var out={name:name,total:info.total||all.length,missing:info.list.length,full:info.full,refTxt:info.refTxt||""};
   try{document.dispatchEvent(new CustomEvent("nologin:data",{detail:out}));}catch(e){}
   return out;
 }

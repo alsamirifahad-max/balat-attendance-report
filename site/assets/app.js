@@ -66,11 +66,11 @@ $('fHijri').addEventListener('input',()=>{ dateTouched=true; hijriManual=true; u
 function refreshSlots(){
   for(const k of ['form','teachers','students','wadih']){
     if(!$('slot-'+k)) continue;
-    const f=files[k]; $('slot-'+k).classList.toggle('ok',!!f);
-    $('name-'+k).textContent=f?(f.builtin?f.name+' — ارفع ملفًا آخر لاستبدالها':f.name):'لم يُرفع ملف';
+    const f=k==='teachers'?(files.teachers||files.lessons):files[k]; $('slot-'+k).classList.toggle('ok',!!f);
+    $('name-'+k).textContent=f?(f.builtin?f.name+' — ارفع ملفًا آخر لاستبدالها':(k==='teachers'&&files.teachers&&files.lessons?files.teachers.name+' + '+files.lessons.name:f.name)):'لم يُرفع ملف';
     if(f&&!f.builtin){ const x=document.createElement('button'); x.type='button'; x.textContent='إزالة'; x.title='إزالة هذا الملف';
       x.style.cssText='margin-inline-start:8px;font:inherit;font-size:.8rem;padding:1px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--red);cursor:pointer';
-      x.addEventListener('click',e=>{ e.preventDefault(); e.stopPropagation(); if(k==='form'){ files.form=null; formMeta=null; fetch('assets/form.docx',{credentials:'omit',cache:'no-cache'}).then(r=>r.arrayBuffer()).then(b=>{ if(!files.form){ files.form={name:'الاستمارة المحفوظة (بلاط الشهداء)',bytes:new Uint8Array(b),builtin:true}; refreshSlots() } }).catch(()=>{}) } else delete files[k]; refreshSlots(); setStatus('أُزيل الملف. اضغط «إنشاء التقرير» لتحديث النتائج.') });
+      x.addEventListener('click',e=>{ e.preventDefault(); e.stopPropagation(); if(k==='form'){ files.form=null; formMeta=null; fetch('assets/form.docx',{credentials:'omit',cache:'no-cache'}).then(r=>r.arrayBuffer()).then(b=>{ if(!files.form){ files.form={name:'الاستمارة المحفوظة (بلاط الشهداء)',bytes:new Uint8Array(b),builtin:true}; refreshSlots() } }).catch(()=>{}) } else { delete files[k]; if(k==='teachers') delete files.lessons } refreshSlots(); setStatus('أُزيل الملف. اضغط «إنشاء التقرير» لتحديث النتائج.') });
       $('name-'+k).appendChild(x) }
     $('tag-'+k).textContent=f?'جاهز':(k==='form'?'Word':k==='wadih'?'PDF واضح':'PDF / Word / Excel');
   }
@@ -102,6 +102,7 @@ async function classify(file){
   if(pages.length>MAX_PDF_PAGES) throw new Error('ملف PDF طويل جدًا.');
   const txt=pages.slice(0,1).flatMap(p=>p.runs.map(r=>r.str)).join('');
   if(/متابعة سير العملية|نسبة الحضور/.test(txt)) return {kind:'formpdf',bytes,pages};
+  if(Core.looksLessonList&&Core.looksLessonList(pages)) return {kind:'lessons',bytes,pages};
   if(/تحضير|عنوان|الدرس/.test(txt)) return {kind:'teachers',bytes,pages};
   if(/الحالة|غياب|الطالب/.test(txt)) return {kind:'students',bytes,pages};
   return {kind:null,bytes,pages};
@@ -133,7 +134,7 @@ async function addFiles(list,hint){
     // Excel / CSV: a Naqar report (teachers or absence) is read like its Word version; anything else is the platform list
     if(isSheet(f)&&hint!=='nologin'&&window.XLSX){
       try{ const c=await sheetContent(f); const k=Core.docxKind(c);
-        if(k==='teachers'||k==='students'){ files[k]={name:f.name,bytes:new Uint8Array(0),docx:c}; continue }
+        if(k==='teachers'||k==='students'||k==='lessons'){ files[k]={name:f.name,bytes:new Uint8Array(0),docx:c}; continue }
         if(k==='form'){ err='الاستمارة تُرفع بصيغة Word حتى يمكن تعبئتها، وحتى ذلك الحين تُستخدم الاستمارة المحفوظة.'; continue }
       }catch(e){ console.error(e) }
     }
@@ -190,7 +191,15 @@ $('run').addEventListener('click',async()=>{
     setStatus('قراءة تحضير المعلمين …');
     // every file is optional: a missing report simply contributes nothing
     let T={teachers:[],raw:{all:0,prepared:0,async:0},dateText:''}; const tf=files.teachers;
-    if(tf){
+    // «تفاصيل الدروس وروابط Teams» (Excel / PDF / Word): lesson titles and subjects
+    let L=null; const lf=files.lessons;
+    if(lf){ L=lf.docx?Core.lessonRowsFromTable(lf.docx.tables.flat(1)):Core.lessonRowsFromPdf(lf.pages||await extract(lf.bytes.slice(0)));
+      if(!L.rows.length) throw new Error('لم أجد جدول الدروس في «'+lf.name+'». تأكد أنه «تفاصيل الدروس وروابط Teams» من نقار، أو احذفه وأنشئ التقرير بدونه.') }
+    if(tf&&!tf.docx){ const pg=tf.pages||await extract(tf.bytes.slice(0)); tf.pages=pg;
+      if(Core.looksPrepGrid(pg)){ let G=Core.parsePrepGrid(pg); if(L) G=Core.mergeLessons(G,L); T=Core.finishTeachers(G); if(T.totals) T.totals.async=T.raw.async;
+        if(!T.teachers.length) throw new Error('لم أجد جدول المعلمين في «'+tf.name+'». تأكد أنه «تقرير تحضير الدروس» من نقار، أو احذفه وأنشئ التقرير بدونه.') } }
+    if(!tf&&L){ T=Core.finishTeachers(Core.lessonsToTeachers(L)) }
+    else if(tf&&!T.teachers.length){
       if(tf.docx) T=Core.finishTeachers(Core.parseTeachersDocx(tf.docx));
       else T=Core.parseTeachers(tf.pages||await extract(tf.bytes.slice(0)));
       if(!T.teachers.length) throw new Error('لم أجد جدول المعلمين في ملف التحضير. تأكد أنه «تقرير تحضير دروس المعلمين» من نقار، أو احذفه وأنشئ التقرير بدونه.');
@@ -214,8 +223,9 @@ $('run').addEventListener('click',async()=>{
     if(!dateTouched){ hijriManual=false; if(model.dates.gregText||model.dates.hijriText) applyGreg(model.dates.gregText||'',model.dates.hijriText) }
     else if(model.dates.hijriText&&model.dates.hijriText!==curDate().hijriText){ dateNote=` تنبيه: أبقيت التاريخ الذي اخترته (${curDate().day} ${curDate().hijriText})، بينما تاريخ ملفات نقار ${model.dates.day||''} ${model.dates.hijriText}.` }
     render();
-    const parts=[]; if(tf) parts.push(`${model.tStats.total} معلمًا`); if(sf||wf) parts.push(`${model.sStats.total} طالبًا${wf?' (من '+(sf?'نقار وواضح':'واضح')+')':''}`); if(window.NoLogin&&window.NoLogin.hasData()) parts.push('ملف الطلاب الغائبين عن المنصة');
-    setStatus((parts.length?'تم إنشاء التقرير من: '+parts.join('، '):'تم إنشاء الاستمارة بدون ملفات نقار، ويمكنك تعبئة بياناتها وتنزيلها')+'.'+dateNote);
+    const parts=[]; if(tf||lf) parts.push(`${model.tStats.total} معلمًا`+(lf&&!tf?' (من تفاصيل الدروس)':tf&&lf?' (التحضير + تفاصيل الدروس)':'')); if(sf||wf) parts.push(`${model.sStats.total} طالبًا${wf?' (من '+(sf?'نقار وواضح':'واضح')+')':''}`); if(window.NoLogin&&window.NoLogin.hasData()) parts.push('ملف الطلاب الغائبين عن المنصة');
+    const tip=(tf&&!lf&&T.format==='grid')?' لإظهار المادة وعنوان الدرس ارفع معه ملف «تفاصيل الدروس وروابط Teams» في خانة التحضير نفسها.':'';
+    setStatus((parts.length?'تم إنشاء التقرير من: '+parts.join('، '):'تم إنشاء الاستمارة بدون ملفات نقار، ويمكنك تعبئة بياناتها وتنزيلها')+'.'+tip+dateNote);
   }catch(e){console.error(e);setStatus(e.message||'تعذّرت قراءة الملفات.',true)}
   $('run').disabled=false;
 });
