@@ -266,6 +266,8 @@ function loadRows(rows,name){
   if(rows.__total&&rows.__total>all.length){ info.total=rows.__total; info.full=true; }
   info.byGrade={}; all.forEach(function(x){ var k=x.g||""; (info.byGrade[k]=info.byGrade[k]||{total:0,missing:0}).total++; });
   info.list.forEach(function(x){ var k=x.g||""; (info.byGrade[k]=info.byGrade[k]||{total:0,missing:0}).missing++; });
+  // only the school total is known (the file lists just the students who did not log in): no per-grade totals
+  if(rows.__total) info.byGrade=null;
   info.bySec={}; all.forEach(function(x){ if(!x.g||!x.s||x.s==="—") return; var k=x.g+"|"+x.s; info.bySec[k]=(info.bySec[k]||0)+1; });
   setData(info.list,name,info);
   hRecord(info);
@@ -322,6 +324,7 @@ function visible(){
 function renderFilters(){
   ["","1","2","3"].forEach(function(g){var n=students.filter(function(x){return !g||x.g===g;}).length; $("gc-"+g).textContent=students.length?n:"";});
   R.querySelectorAll("#gradeSeg button").forEach(function(b){b.setAttribute("aria-pressed",b.dataset.g===grade?"true":"false");});
+  (function(){ var e=$("sgSel"); if(e&&e.value!==(GL[grade]?grade:"")) e.value=GL[grade]?grade:""; })();
   var box=$("secChips");
   if(!students.length){box.innerHTML='<span class="note">تظهر الشعب هنا بعد قراءة الملف.</span>';return;}
   var m=new Map();
@@ -334,7 +337,8 @@ function renderFilters(){
 $("secChips").addEventListener("change",function(e){var k=e.target.dataset.k;if(!k)return;if(e.target.checked)selSecs.add(k);else selSecs.delete(k);render();});
 $("secAll").addEventListener("click",function(){students.forEach(function(x){if(!grade||x.g===grade)selSecs.add(secKey(x));});render();});
 $("secNone").addEventListener("click",function(){students.forEach(function(x){if(!grade||x.g===grade)selSecs.delete(secKey(x));});render();});
-R.querySelectorAll("#gradeSeg button").forEach(function(b){b.addEventListener("click",function(){grade=b.dataset.g;render();});});
+// one grade choice for the whole section: the list, the per-grade rates and every export follow it
+R.querySelectorAll("#gradeSeg button").forEach(function(b){b.addEventListener("click",function(){grade=b.dataset.g; var e=$("sgSel"); if(e) e.value=GL[grade]?grade:""; render();});});
 
 function groups(list){
   if(!$("optSplit").checked) return [{title:"",items:list}];
@@ -431,7 +435,7 @@ function render(){
   $("repBody").innerHTML=html;
 }
 $("optSplit").addEventListener("change",function(){lsSet("nl-split",$("optSplit").checked);render();});
-(function(){ var e=$("sgSel"); if(!e) return; var v=lsGet("nl-sgrade",""); if(GL[v]) e.value=v; e.addEventListener("change",function(){lsSet("nl-sgrade",e.value);render();}); })();
+(function(){ var e=$("sgSel"); if(!e) return; e.value=GL[grade]?grade:""; try{lsSet("nl-sgrade","");}catch(x){} e.addEventListener("change",function(){ grade=GL[e.value]?e.value:""; render();}); })();
 $("colPick").addEventListener("change",function(e){var k=e.target.dataset.c;if(!k)return;show[k]=e.target.checked;var pf=lsGet("nl-cols",{});pf[k]=e.target.checked;lsSet("nl-cols",pf);render();renderHist();});
 $("colPick").addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("button");if(!b||(b.id!=="colMin"&&b.id!=="colAll"))return;var on=b.id==="colAll",pf=lsGet("nl-cols",{});
   OPT.forEach(function(o){ if(!has[o.k]) return; var v=on||!!OPT_FIXED[o.k]; show[o.k]=v; pf[o.k]=v; }); lsSet("nl-cols",pf); render(); renderHist();});
